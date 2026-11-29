@@ -576,7 +576,7 @@ function renderCandidates() {
   const box = document.getElementById('candBox');
   const actions = document.getElementById('discoverActions');
   if (!candidates.length) {
-    box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--sub)">没有搜到候选，试试换关键词或增加翻页数</div>';
+    box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--sub)">没有搜到候选。可能是该关键词真无结果，也可能是 Amazon 临时限制了服务器访问（返回验证/错误页），可稍后重试或增加翻页数</div>';
     box.style.display = 'block';
     actions.style.display = 'none';
     chosenSet.clear();

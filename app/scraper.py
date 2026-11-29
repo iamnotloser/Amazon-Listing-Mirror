@@ -6,10 +6,12 @@
 - 每次抓取独立 Page，失败重试；命中验证码抛异常，由上层记录
 """
 import json
+import os
 import random
 import re
 import threading
 import time
+from urllib.parse import unquote, urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -17,6 +19,30 @@ from .sites import get_site
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+# Playwright 同步 API 在多线程里并发创建/关闭容易死锁，且多个浏览器同时打 Amazon
+# 会更快触发风控；用一把进程级锁把所有抓取会话串行化。
+_SCRAPE_LOCK = threading.Lock()
+_SCRAPE_LOCK_TIMEOUT = 900  # 秒，避免异常会话永久占锁
+
+# Amazon 拦截特征。机房 IP 常被返回 503 / "Sorry! Something went wrong!" / 验证码页，
+# 这些页面商品卡片为 0，若不识别就会被当成「没有搜索结果」静默返回。
+_BLOCK_MARKERS = (
+    "Enter the characters you see below",
+    "not a robot",
+    "api-services-support@amazon.com",
+    "Something went wrong",
+    "To discuss automated access",
+    "unusual traffic",
+    "automated access",
+)
+
+BLOCK_MESSAGE = ("Amazon 拦截了服务器访问（返回验证/错误页），请稍后重试；"
+                 "若持续失败，说明出口 IP 已被风控，需要更换代理 IP")
+
+
+class _Blocked(Exception):
+    """搜索页命中风控时的内部信号，用于触发上层重试。"""
 
 
 def _clean(s):
@@ -82,6 +108,28 @@ def _parse_variations(text: str) -> list:
     return [d for d in dims if d["values"]]
 
 
+def _proxy_config():
+    """读取出口代理（可选）。SCRAPE_PROXY 支持 http://user:pass@host:port，
+    也可用 SCRAPE_PROXY_USER / SCRAPE_PROXY_PASS 单独提供认证。"""
+    raw = (os.getenv("SCRAPE_PROXY") or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    parsed = urlparse(raw)
+    server = f"{parsed.scheme}://{parsed.hostname or ''}"
+    if parsed.port:
+        server += f":{parsed.port}"
+    cfg = {"server": server}
+    user = os.getenv("SCRAPE_PROXY_USER") or (unquote(parsed.username) if parsed.username else None)
+    pwd = os.getenv("SCRAPE_PROXY_PASS") or (unquote(parsed.password) if parsed.password else None)
+    if user:
+        cfg["username"] = user
+    if pwd:
+        cfg["password"] = pwd
+    return cfg
+
+
 class AmazonScraper:
     def __init__(self, site_code="US", headless=True):
         self.site = get_site(site_code)
@@ -90,15 +138,27 @@ class AmazonScraper:
         self._browser = None
         self._ctx = None
         self._warm = False
+        self._locked = False
 
     # ---------- 生命周期 ----------
     def __enter__(self):
-        self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(
-            headless=self.headless,
-            args=["--disable-blink-features=AutomationControlled",
-                  "--no-sandbox", "--disable-dev-shm-usage"],
-        )
+        if not _SCRAPE_LOCK.acquire(timeout=_SCRAPE_LOCK_TIMEOUT):
+            raise RuntimeError("另一个抓取会话仍在运行，请稍后重试")
+        self._locked = True
+        try:
+            self._pw = sync_playwright().start()
+            launch_kwargs = {
+                "headless": self.headless,
+                "args": ["--disable-blink-features=AutomationControlled",
+                         "--no-sandbox", "--disable-dev-shm-usage"],
+            }
+            proxy = _proxy_config()
+            if proxy:
+                launch_kwargs["proxy"] = proxy
+            self._browser = self._pw.chromium.launch(**launch_kwargs)
+        except Exception:
+            self._release()
+            raise
         self._ctx = self._browser.new_context(
             user_agent=UA,
             viewport={"width": 1440, "height": 1000},
@@ -126,15 +186,32 @@ class AmazonScraper:
             pass
         return self
 
-    def __exit__(self, *exc):
+    def _release(self):
+        """关闭浏览器并释放全局抓取锁；任一步失败都不影响后续会话。"""
         try:
             if self._ctx:
                 self._ctx.close()
+        except Exception:
+            pass
+        try:
             if self._browser:
                 self._browser.close()
-        finally:
+        except Exception:
+            pass
+        try:
             if self._pw:
                 self._pw.stop()
+        except Exception:
+            pass
+        if self._locked:
+            self._locked = False
+            try:
+                _SCRAPE_LOCK.release()
+            except Exception:
+                pass
+
+    def __exit__(self, *exc):
+        self._release()
 
     def _warmup(self):
         if self._warm:
@@ -151,9 +228,8 @@ class AmazonScraper:
 
     @staticmethod
     def _is_blocked(body: str) -> bool:
-        return ("Enter the characters you see below" in body
-                or "not a robot" in body
-                or "api-services-support@amazon.com" in body)
+        text = body or ""
+        return any(marker in text for marker in _BLOCK_MARKERS)
 
     # ---------- 单品详情 ----------
     FETCH_ATTEMPTS = 10
@@ -436,7 +512,28 @@ class AmazonScraper:
         return out[:12]
 
     # ---------- 搜索页 ----------
-    def search(self, keyword: str, pages: int = 5, limit: int = 60) -> list:
+    def search(self, keyword: str, pages: int = 5, limit: int = 60,
+               attempts: int = 3) -> list:
+        """搜索页抓取。命中风控会清 cookie 后重试；重试用尽抛错（而不是静默返回空）。
+
+        单页失败但已抓到部分结果时，保留已有结果直接返回，避免整词丢失。
+        """
+        last_err = None
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._search_once(keyword, pages, limit)
+            except _Blocked:
+                last_err = _Blocked()
+                if attempt < attempts:
+                    time.sleep(random.uniform(4, 8) * attempt)
+                    try:
+                        self._ctx.clear_cookies()
+                    except Exception:
+                        pass
+                    continue
+        raise RuntimeError(f"{BLOCK_MESSAGE}（关键词「{keyword}」）") from last_err
+
+    def _search_once(self, keyword: str, pages: int, limit: int) -> list:
         self._warmup()
         out, seen = [], set()
         page = self._ctx.new_page()
@@ -445,8 +542,10 @@ class AmazonScraper:
                 url = f"{self.site['domain']}/s?k={keyword.replace(' ', '+')}&page={p}"
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(random.randint(1200, 2200))
-                if self._is_blocked(page.inner_text("body")[:1200]):
-                    raise RuntimeError(f"搜索页命中验证码: {keyword}")
+                if self._is_blocked(page.inner_text("body")[:1500]):
+                    if out:
+                        return out          # 已有部分结果，保留并停止
+                    raise _Blocked()
                 cards = page.eval_on_selector_all(
                     '[data-component-type="s-search-result"]',
                     """els => els.map(e => ({
@@ -458,6 +557,19 @@ class AmazonScraper:
                         reviews: e.querySelector('[aria-label$="ratings"], .s-underline-text')?.innerText || '',
                         thumb: e.querySelector('img.s-image')?.getAttribute('src') || ''
                     }))""")
+                if not cards:
+                    # 0 卡片可能是「真无结果」，也可能是被拦后返回的空壳/错误页。
+                    # 用结果信息条和页面标题区分：缺信息条或标题含拦截文案即判定为拦截。
+                    try:
+                        title = page.title()
+                    except Exception:
+                        title = ""
+                    has_bar = page.query_selector(
+                        '[data-component-type="s-result-info-bar"]') is not None
+                    if not has_bar or self._is_blocked(title):
+                        if out:
+                            return out
+                        raise _Blocked()
                 for c in cards:
                     if not c["asin"] or c["sponsored"] or not c["title"]:
                         continue

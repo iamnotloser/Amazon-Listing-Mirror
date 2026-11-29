@@ -15,13 +15,14 @@ def discover_candidates(scraper, keywords, pages=3, per_keyword=40, on_progress=
     返回 list[dict]：asin, title, price, rating, reviews, thumb, keyword, page, position
     """
     log = on_progress or (lambda m: None)
-    out, seen = [], set()
+    out, seen, errors = [], set(), []
     for kw in keywords:
         log(f"搜索关键词「{kw}」（{pages} 页）")
         try:
             cards = scraper.search(kw, pages=pages, limit=per_keyword)
         except Exception as e:
             log(f"「{kw}」搜索失败：{e}")
+            errors.append(f"「{kw}」{e}")
             continue
         for c in cards:
             if c["asin"] in seen:
@@ -29,6 +30,9 @@ def discover_candidates(scraper, keywords, pages=3, per_keyword=40, on_progress=
             seen.add(c["asin"])
             out.append(c)
         log(f"「{kw}」拿到 {len(cards)} 个候选，累计 {len(out)} 个")
+    # 全部关键词都失败时抛出真实原因，避免被当成「没有搜索结果」静默返回
+    if not out and errors:
+        raise RuntimeError("；".join(errors)[:300])
     return out
 
 
@@ -66,13 +70,14 @@ def _light_bsr(scraper, asin):
 def discover(scraper, site_code, keywords, category="", bsr_max=100, pages=3,
              per_keyword=40, want=5, on_progress=None, use_xiyou=True):
     log = on_progress or (lambda m: None)
-    candidates, seen = [], set()
+    candidates, seen, errors = [], set(), []
     for kw in keywords:
         log(f"搜索关键词「{kw}」（{pages} 页）")
         try:
             cards = scraper.search(kw, pages=pages, limit=per_keyword)
         except Exception as e:
             log(f"「{kw}」搜索失败：{e}")
+            errors.append(f"「{kw}」{e}")
             continue
         for c in cards:
             if c["asin"] in seen:
@@ -82,6 +87,8 @@ def discover(scraper, site_code, keywords, category="", bsr_max=100, pages=3,
         log(f"「{kw}」拿到 {len(cards)} 个候选，累计 {len(candidates)} 个")
 
     if not candidates:
+        if errors:  # 全部失败：抛出真实原因（如被 Amazon 拦截），而不是「没有结果」
+            raise RuntimeError("；".join(errors)[:300])
         return []
 
     client = None
