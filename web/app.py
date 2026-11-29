@@ -6,6 +6,7 @@
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -159,8 +160,14 @@ def analysis_page():
 
 @app.get("/history")
 def history_page():
-    """采集与评分历史；数据直接来自 output 中已落盘的资料包。"""
+    """采集与评分历史；记录由前端 localStorage 维护，服务器不保存历史列表。"""
     return FileResponse(STATIC / "history.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/history_store.js")
+def history_store_js():
+    return FileResponse(STATIC / "history_store.js", media_type="application/javascript",
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/jobs")
@@ -279,6 +286,25 @@ def download_collection(collection_id: str):
         raise HTTPException(404, "资料包尚未生成或不存在")
     return FileResponse(path, filename=f"竞品资料包_{collection_id}.zip",
                         media_type="application/zip")
+
+
+@app.delete("/api/collections/{collection_id}")
+def delete_collection(collection_id: str):
+    """删除资料包目录（图片、Excel、ZIP、评分），配合前端本地历史记录的删除操作。"""
+    path = _collection_dir(collection_id)
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    return {"ok": True, "collection_id": collection_id}
+
+
+@app.delete("/api/collections/{collection_id}/analyses/{analysis_id}")
+def delete_analysis(collection_id: str, analysis_id: str):
+    cdir = _collection_dir(collection_id)
+    _check_analysis_id(analysis_id)
+    path = cdir / "analysis" / f"{analysis_id}.json"
+    if path.is_file():
+        path.unlink()
+    return {"ok": True, "analysis_id": analysis_id}
 
 
 @app.get("/api/collections/{collection_id}/files/{file_path:path}")

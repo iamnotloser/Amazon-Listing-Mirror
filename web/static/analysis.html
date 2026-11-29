@@ -219,6 +219,7 @@
 </div>
 <div class="lightbox" id="lightbox"><img id="lightboxImg" alt=""></div>
 
+<script src="/history_store.js"></script>
 <script>
 const MODULE_LABELS = { title: '标题', bullets: '五点', images: '图片' };
 const pageParams = new URLSearchParams(location.search);
@@ -687,6 +688,16 @@ async function runAnalysis() {
     // 按本次任务返回的 analysis_id 读取完整报告，避免误读列表摘要
     report = await loadAnalysis(completedAnalysisId);
     showAnalysisInUrl(report.analysis_id || completedAnalysisId);
+    if (window.HistoryStore) {
+      HistoryStore.addAnalysis({
+        analysis_id: report.analysis_id || completedAnalysisId,
+        collection_id: cid,
+        site: (collection && collection.site) || '',
+        created_at: report.created_at || new Date().toISOString(),
+        item_count: (report.items || []).length,
+        modules: report.modules || ['title', 'bullets', 'images'],
+      });
+    }
     render();
     statusEl.textContent = `已完成 · ${(report.items || []).length} 个 ASIN · ${fmtTime(report.created_at)}`;
   } catch (e) {

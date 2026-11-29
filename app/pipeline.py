@@ -139,9 +139,9 @@ def run_asin_job(asins, site_code, outdir, progress=None, use_xiyou=True,
         note += f"　关键词：{'、'.join(keywords) if isinstance(keywords, list) else keywords}"
     if category:
         note += f"　类目：{category}"
-    request = {"asins": asins, "keywords": keywords or [], "category": category or ""}
+    # 隐私：不把 ASIN 列表、关键词等搜索条件写入资料包；历史记录由浏览器本地保存
     result = _finish(items, site_code, outdir, {"note": note}, log,
-                     source="discovery" if keywords else "asin", request=request)
+                     source="discovery" if keywords else "asin")
     result["success_asins"] = [item["asin"] for item in items]
     result["failed_asins"] = failed
     return result
@@ -180,10 +180,8 @@ def run_discovery_job(keywords, category, site_code, bsr_max, pages, outdir,
 
     note = (f"生成时间：{time.strftime('%Y-%m-%d %H:%M')}　站点：{site_code}　"
             f"关键词：{'、'.join(keywords)}　类目：{category or '自动聚类'}　BSR 上限：{bsr_max}")
-    request = {"keywords": keywords, "category": category or "", "bsr_max": bsr_max,
-               "pages": pages, "want": want}
     result = _finish(items, site_code, outdir, {"note": note}, log,
-                     source="discovery", request=request)
+                     source="discovery")
     result["success_asins"] = [item["asin"] for item in items]
     result["failed_asins"] = failed
     return result

@@ -11,10 +11,10 @@
 <style>
   :root{--bg:#f5f6f8;--card:#fff;--text:#1f2329;--sub:#6b7280;--line:#e3e6eb;
     --accent:#2563eb;--accent-soft:#eaf1ff;--log:#f7f8fa;--ok:#0f9d58;
-    --tag-bg:#EAF1FF;--tag-fg:#2563eb;--tag-green-bg:#D1FAE5;--tag-green-fg:#065F46}
+    --tag-bg:#EAF1FF;--tag-fg:#2563eb;--tag-green-bg:#D1FAE5;--tag-green-fg:#065F46;--danger:#c0392b}
   :root[data-theme="dark"]{--bg:#14161a;--card:#1c1f24;--text:#e6e8eb;--sub:#9aa3ad;--line:#2c3037;
     --accent:#5b8def;--accent-soft:#1e2a44;--log:#171a1e;--ok:#6ee7a7;
-    --tag-bg:#1e2a44;--tag-fg:#9db8ff;--tag-green-bg:#14351f;--tag-green-fg:#6ee7a7}
+    --tag-bg:#1e2a44;--tag-fg:#9db8ff;--tag-green-bg:#14351f;--tag-green-fg:#6ee7a7;--danger:#e06c5b}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
   .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
@@ -38,6 +38,8 @@
   .btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
   .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
   .btn-ghost:disabled{opacity:.5;cursor:not-allowed}
+  .btn-danger{display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--danger);cursor:pointer;font-size:12.5px;white-space:nowrap}
+  .btn-danger:hover{border-color:var(--danger);background:var(--danger);color:#fff}
   .status{padding:12px 16px;color:var(--sub);font-size:13px;border-bottom:1px solid var(--line)}
   .status:empty{display:none}
   .err{color:#c0392b}
@@ -50,9 +52,9 @@
   .meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
   .tag{padding:1px 7px;border-radius:5px;background:var(--tag-bg);color:var(--tag-fg);font-size:11px}
   .tag.green{background:var(--tag-green-bg);color:var(--tag-green-fg)}
-  .request{margin-top:7px;color:var(--sub);font-size:12px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .record-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
   .empty{padding:50px 20px;text-align:center;color:var(--sub)}
+  .empty .tip{font-size:12px;margin-top:6px}
   @media (max-width:720px){
     header{align-items:center}.brand p{display:none}.record{align-items:flex-start;flex-direction:column}
     .record-actions{justify-content:flex-start}.toolbar{align-items:flex-start;flex-direction:column}
@@ -64,7 +66,7 @@
   <header>
     <div class="brand">
       <img src="favicon.svg" alt="logo">
-      <div><h1>历史记录</h1><p>采集资料与评分结果来自磁盘，重启服务后仍可查看</p></div>
+      <div><h1>历史记录</h1><p>记录仅保存在当前浏览器，不上传服务器；清除浏览器数据或换浏览器后不可见</p></div>
     </div>
     <div class="head-actions">
       <a class="btn-ghost" href="/">返回采集</a>
@@ -83,11 +85,12 @@
       </div>
       <button class="btn-ghost" id="btnRefresh">刷新</button>
     </div>
-    <div class="status" id="status">正在读取历史记录…</div>
+    <div class="status" id="status"></div>
     <div id="list"></div>
   </div>
 </div>
 
+<script src="/history_store.js"></script>
 <script>
 let currentTab = 'collections';
 let collections = [];
@@ -109,17 +112,6 @@ function fmtTime(iso) {
 function sourceLabel(source) {
   return {asin:'按 ASIN', discovery:'关键词发现', demo:'演示资料'}[source] || source || '采集';
 }
-function requestText(request) {
-  request = request || {};
-  const keywords = request.keywords || [];
-  if (keywords.length) return '关键词：' + keywords.join('、');
-  const asins = request.asins || [];
-  if (asins.length) {
-    const shown = asins.slice(0, 5).join('、');
-    return 'ASIN：' + shown + (asins.length > 5 ? ` 等 ${asins.length} 个` : '');
-  }
-  return request.note || '无请求摘要';
-}
 function collectionIdLink(id) {
   return `/?collection=${encodeURIComponent(id)}`;
 }
@@ -128,7 +120,9 @@ function analysisLink(collectionId, analysisId) {
 }
 
 function renderCollections() {
-  if (!collections.length) return '<div class="empty">还没有采集记录</div>';
+  if (!collections.length) {
+    return '<div class="empty">还没有采集记录<div class="tip">完成一次采集后会自动记录在这里（仅本浏览器，不含 ASIN 列表与关键词）</div></div>';
+  }
   return collections.map(c => {
     const id = c.collection_id;
     const download = c.has_package
@@ -140,14 +134,13 @@ function renderCollections() {
         <div class="meta">
           <span class="tag">${esc(c.site || '—')}</span>
           <span class="tag green">${esc(sourceLabel(c.source))}</span>
-          <span class="tag">${c.item_count || 0} 个 ASIN</span>
         </div>
-        <div class="request">${esc(requestText(c.request))}</div>
       </div>
       <div class="record-actions">
         <a class="btn-primary" href="${collectionIdLink(id)}">打开资料</a>
         <a class="btn-ghost" href="/analysis?collection=${encodeURIComponent(id)}">开始评分</a>
         ${download}
+        <button class="btn-danger" type="button" onclick="deleteCollection('${esc(id)}')">删除</button>
       </div>
     </article>`;
   }).join('');
@@ -164,14 +157,13 @@ function renderAnalyses() {
         <div class="record-time">${fmtTime(a.created_at)} · 所属采集 ${esc(a.collection_id)}</div>
         <div class="meta">
           <span class="tag">${esc(a.site || '—')}</span>
-          <span class="tag green">${a.item_count || 0} 个 ASIN</span>
           <span class="tag">${esc(modules || '全部模块')}</span>
         </div>
-        <div class="request">${esc(requestText(a.request))}</div>
       </div>
       <div class="record-actions">
-        <a class="btn-primary view-analysis" href="${analysisLink(a.collection_id, a.analysis_id)}">查看评分</a>
+        <a class="btn-primary" href="${analysisLink(a.collection_id, a.analysis_id)}">查看评分</a>
         <a class="btn-ghost" href="${collectionIdLink(a.collection_id)}">所属采集</a>
+        <button class="btn-danger" type="button" onclick="deleteAnalysis('${esc(a.collection_id)}','${esc(a.analysis_id)}')">删除</button>
       </div>
     </article>`;
   }).join('');
@@ -183,6 +175,26 @@ function render() {
   listEl.innerHTML = currentTab === 'collections' ? renderCollections() : renderAnalyses();
 }
 
+async function deleteCollection(id) {
+  if (!confirm(`确定删除采集记录 ${id}？\n\n将同时删除服务器上的资料文件（图片、Excel、ZIP）及其全部评分，不可恢复。`)) return;
+  statusEl.textContent = '正在删除…';
+  try {
+    await fetch(`/api/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) { /* 服务器文件删除失败也继续移除本地记录 */ }
+  HistoryStore.removeCollection(id);
+  loadHistory();
+}
+
+async function deleteAnalysis(cid, aid) {
+  if (!confirm(`确定删除评分记录 ${aid}？`)) return;
+  statusEl.textContent = '正在删除…';
+  try {
+    await fetch(`/api/collections/${encodeURIComponent(cid)}/analyses/${encodeURIComponent(aid)}`, { method: 'DELETE' });
+  } catch (e) {}
+  HistoryStore.removeAnalysis(aid);
+  loadHistory();
+}
+
 document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
   btn.classList.add('on');
@@ -190,22 +202,11 @@ document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
   render();
 });
 
-async function loadHistory() {
-  const btn = document.getElementById('btnRefresh');
-  btn.disabled = true;
-  statusEl.textContent = '正在读取历史记录…';
-  try {
-    const [cr, ar] = await Promise.all([fetch('/api/collections'), fetch('/api/analyses')]);
-    if (!cr.ok || !ar.ok) throw new Error(`HTTP ${cr.status}/${ar.status}`);
-    collections = (await cr.json()).items || [];
-    analyses = (await ar.json()).items || [];
-    statusEl.textContent = '';
-    render();
-  } catch (e) {
-    statusEl.innerHTML = `<span class="err">读取失败：${esc(e.message)}</span>`;
-  } finally {
-    btn.disabled = false;
-  }
+function loadHistory() {
+  collections = HistoryStore.listCollections();
+  analyses = HistoryStore.listAnalyses();
+  statusEl.textContent = '';
+  render();
 }
 document.getElementById('btnRefresh').onclick = loadHistory;
 

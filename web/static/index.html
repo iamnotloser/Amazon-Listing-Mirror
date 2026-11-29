@@ -269,6 +269,7 @@
   </div>
 </div>
 
+<script src="/history_store.js"></script>
 <script>
 let mode = 'asin';
 let timer = null;
@@ -451,6 +452,16 @@ function poll(jobId) {
       document.getElementById('retryBtn').style.display = 'none';
       r.style.display = 'block';
       lastCollection = result.collection_id || null;
+      if (lastCollection && window.HistoryStore) {
+        HistoryStore.addCollection({
+          collection_id: lastCollection,
+          site: document.getElementById('site').value,
+          source: mode === 'discover' ? 'discovery' : 'asin',
+          created_at: new Date().toISOString(),
+          item_count: success.length,
+          has_package: !!result.download,
+        });
+      }
       const box = document.getElementById('analysisBox');
       if (lastCollection) {
         document.getElementById('analysisStatus').textContent = '已就绪，点「开始评分」进入评分对照页';
